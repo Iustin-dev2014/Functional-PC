@@ -394,6 +394,8 @@ jobs:
           $bridgeFailures = 0
           $tunnelFailures = 0
           $lastPublishedUrl = $env:DESKTOP_URL
+          $lastBootUtc = ([datetime](Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime).ToUniversalTime()
+          $recoveryLogCursor = 0
 
           function Write-GitHubEnvironment([string]$Name, [string]$Value) {
             "$Name=$Value" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
