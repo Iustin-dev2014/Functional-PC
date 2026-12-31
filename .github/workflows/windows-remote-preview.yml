@@ -42,7 +42,7 @@ jobs:
           if ([string]::IsNullOrEmpty($password)) {
             throw "VNC password input is empty. Enter exactly 8 digits in the workflow form."
           }
-          if ($password.Length -ne 8 -or $password -cnotmatch '\\A[0-9]{8}\\z') {
+          if ($password.Length -ne 8 -or $password -cnotmatch '\A[0-9]{8}\z') {
             throw "VNC password validation failed. Expected 8 ASCII digits; received length: $($password.Length). The password itself is never printed."
           }
           if ($env:SESSION_MINUTES -notin @('10', '20', '30', '60')) {
