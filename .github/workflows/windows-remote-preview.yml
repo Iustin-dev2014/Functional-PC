@@ -548,20 +548,23 @@ jobs:
               Write-Host "[HEALTH OK] VNC TCP 5900 / websockify PID $env:WEBSOCKIFY_PID / HTTP 200."
             }
 
-            $tunnelProcess = $null
-            if ($env:CLOUDFLARED_PID -match '^\d+$') {
-              $tunnelProcess = Get-Process -Id ([int]$env:CLOUDFLARED_PID) -ErrorAction SilentlyContinue
-            }
-            if (-not $tunnelProcess) {
-              $tunnelFailures++
-              Write-Warning "[WATCHDOG] cloudflared is not running (failure count: $tunnelFailures); creating a replacement tunnel."
-              if (Start-TunnelWithRecovery) {
+            if (($iteration % 6) -eq 0) {
+              if (Test-TunnelHealth) {
                 $tunnelFailures = 0
+                Write-Host "[HEALTH OK] Cloudflare process and external noVNC URL are responding; approx. $remaining seconds remain."
               } else {
-                Write-Warning "[WATCHDOG] Tunnel recovery attempts exhausted; supervisor will retry."
+                $tunnelFailures++
+                Write-Warning "[WATCHDOG] Cloudflare process or external URL is unhealthy ($tunnelFailures/3)."
+                if ($tunnelFailures -ge 3) {
+                  Write-Host "[RECOVERY START] Three consecutive external tunnel checks failed; replacing Quick Tunnel."
+                  if (Start-TunnelWithRecovery) {
+                    $tunnelFailures = 0
+                    $lastPublishedUrl = $env:DESKTOP_URL
+                  } else {
+                    Write-Warning "[WATCHDOG] Tunnel recovery attempts exhausted; supervisor will retry."
+                  }
+                }
               }
-            } elseif (($iteration % 12) -eq 0) {
-              Write-Host "[HEALTH OK] cloudflared PID $($tunnelProcess.Id); approx. $remaining seconds remaining."
             }
           }
           Write-Host "Requested desktop session duration has elapsed."
