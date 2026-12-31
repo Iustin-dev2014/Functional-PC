@@ -38,16 +38,20 @@ jobs:
           SESSION_MINUTES: ${{ inputs.session_minutes }}
           VNC_PASSWORD: ${{ inputs.vnc_password }}
         run: |
-          if ($env:VNC_PASSWORD -notmatch '^[A-Za-z0-9]{8}$') {
-            throw "The VNC password must contain exactly 8 ASCII letters or digits."
+          $password = ([string]$env:VNC_PASSWORD).Trim()
+          if ([string]::IsNullOrEmpty($password)) {
+            throw "VNC password input is empty. Enter exactly 8 digits in the workflow form."
+          }
+          if ($password.Length -ne 8 -or $password -cnotmatch '\\A[0-9]{8}\\z') {
+            throw "VNC password validation failed. Expected 8 ASCII digits; received length: $($password.Length). The password itself is never printed."
           }
           if ($env:SESSION_MINUTES -notin @('10', '20', '30', '60')) {
             throw "Unsupported session duration."
           }
-          Write-Output "::add-mask::$($env:VNC_PASSWORD)"
+          Write-Output "::add-mask::$password"
           "SESSION_MINUTES=$($env:SESSION_MINUTES)" >> $env:GITHUB_ENV
-          "VNC_PASSWORD=$($env:VNC_PASSWORD)" >> $env:GITHUB_ENV
-          Write-Host "Settings validated. Password is not printed."
+          "VNC_PASSWORD=$password" >> $env:GITHUB_ENV
+          Write-Host "Settings validated: exactly 8 ASCII digits received. Password is not printed."
 
       - name: Install TightVNC Server
         shell: pwsh
