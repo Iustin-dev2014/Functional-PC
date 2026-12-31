@@ -628,6 +628,18 @@ jobs:
                 $recoveryLogCursor = $recoveryLines.Count
               }
             }
+            if (Test-Path -LiteralPath $env:BOOT_RECOVERY_STATE) {
+              try {
+                $persistedState = Get-Content -LiteralPath $env:BOOT_RECOVERY_STATE -Raw | ConvertFrom-Json
+                if (-not [string]::IsNullOrWhiteSpace([string]$persistedState.DesktopUrl) -and $persistedState.DesktopUrl -ne $env:DESKTOP_URL) {
+                  Write-GitHubEnvironment 'DESKTOP_URL' ([string]$persistedState.DesktopUrl)
+                  Write-GitHubEnvironment 'PUBLIC_TUNNEL_URL' ([string]$persistedState.PublicUrl)
+                  Write-Host "[NEW BROWSER URL] $($persistedState.DesktopUrl)"
+                }
+              } catch {
+                Write-Warning "[WATCHDOG] Could not read persisted reboot recovery state: $($_.Exception.Message)"
+              }
+            }
 
             if (-not (Test-VncHealth)) {
               Write-Warning "[WATCHDOG] TightVNC port 5900 is unavailable; attempting service recovery."
