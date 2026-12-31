@@ -170,6 +170,7 @@ jobs:
                   UI.idleControlbar();
               },
 '@
+          $methodAnchor = $methodAnchor.Replace("`r`n", "`n")
           if (-not $ui.Contains($methodAnchor)) {
             throw "Could not locate noVNC sendCtrlAltDel method; refusing to patch an unknown UI implementation."
           }
@@ -203,7 +204,8 @@ jobs:
                   UI.idleControlbar();
               },
 '@
-          $ui = $ui.Replace($methodAnchor, $taskManagerMethod.TrimStart())
+          $taskManagerMethod = $taskManagerMethod.Replace("`r`n", "`n").TrimStart([char[]]"`r`n")
+          $ui = $ui.Replace($methodAnchor, $taskManagerMethod)
           [System.IO.File]::WriteAllText($uiPath, $ui, [System.Text.UTF8Encoding]::new($false))
 
           if (-not (Select-String -Path $htmlPath -Pattern 'noVNC_task_manager_button' -Quiet) -or
