@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $script:State = $null
 $script:LogPath = $null
 $script:SummaryPath = $null
+$script:SessionExpired = $false
 
 function Write-RecoveryLog {
     param(
@@ -312,6 +313,7 @@ try {
         Start-Sleep -Seconds 10
     }
 
+    $script:SessionExpired = $true
     Write-RecoveryLog "[SESSION EXPIRED] Configured remote desktop session duration has elapsed." -PublishSummary
 }
 catch {
@@ -320,13 +322,18 @@ catch {
 }
 finally {
     try {
-        Stop-VerifiedProcess -Kind cloudflared
-        Stop-VerifiedProcess -Kind websockify
-        Stop-Service -Name 'tvnserver' -Force -ErrorAction SilentlyContinue
-        Write-RecoveryLog "[CLEANUP] Recovery supervisor stopped temporary services."
+        if ($script:SessionExpired) {
+            Stop-VerifiedProcess -Kind cloudflared
+            Stop-VerifiedProcess -Kind websockify
+            Stop-Service -Name 'tvnserver' -Force -ErrorAction SilentlyContinue
+            Write-RecoveryLog "[CLEANUP] Recovery supervisor stopped temporary services."
 
-        if ($script:State -and -not [string]::IsNullOrWhiteSpace([string]$script:State.TaskName)) {
-            Unregister-ScheduledTask -TaskName ([string]$script:State.TaskName) -Confirm:$false -ErrorAction SilentlyContinue
+            if ($script:State -and -not [string]::IsNullOrWhiteSpace([string]$script:State.TaskName)) {
+                Unregister-ScheduledTask -TaskName ([string]$script:State.TaskName) -Confirm:$false -ErrorAction SilentlyContinue
+            }
+        }
+        else {
+            Write-RecoveryLog "[RECOVERY RETRY] Startup recovery task remains registered so Task Scheduler can retry after this failed attempt."
         }
     }
     catch {
