@@ -154,8 +154,8 @@ function Ensure-Bridge {
     Stop-VerifiedProcess -Kind websockify
 
     try {
-        $stdout = Join-Path $env:RUNNER_TEMP 'websockify-recovery.stdout.log'
-        $stderr = Join-Path $env:RUNNER_TEMP 'websockify-recovery.stderr.log'
+        $stdout = Join-Path $script:State.RuntimeDirectory 'websockify-recovery.stdout.log'
+        $stderr = Join-Path $script:State.RuntimeDirectory 'websockify-recovery.stderr.log'
         $bridge = Start-Process -FilePath $script:State.PythonPath -ArgumentList @(
             '-m', 'websockify', '--web', $script:State.NoVncPath,
             '127.0.0.1:6080', '127.0.0.1:5900'
@@ -214,8 +214,8 @@ function Ensure-Tunnel {
             Remove-Item -LiteralPath $script:State.CloudflaredLog -Force -ErrorAction SilentlyContinue
         }
 
-        $stdout = Join-Path $env:RUNNER_TEMP 'cloudflared-recovery.stdout.log'
-        $stderr = Join-Path $env:RUNNER_TEMP 'cloudflared-recovery.stderr.log'
+        $stdout = Join-Path $script:State.RuntimeDirectory 'cloudflared-recovery.stdout.log'
+        $stderr = Join-Path $script:State.RuntimeDirectory 'cloudflared-recovery.stderr.log'
         $tunnel = Start-Process -FilePath $script:State.CloudflaredPath -ArgumentList @(
             'tunnel', '--no-autoupdate', '--url', 'http://127.0.0.1:6080',
             '--loglevel', 'info', '--logfile', $script:State.CloudflaredLog
