@@ -137,6 +137,82 @@ jobs:
             throw "noVNC browser client was not downloaded correctly."
           }
 
+          # Extend the official noVNC toolbar with a native Windows Task Manager shortcut.
+          $htmlPath = Join-Path $noVnc 'vnc.html'
+          $html = [System.IO.File]::ReadAllText($htmlPath)
+          $htmlAnchor = 'title="Send Ctrl-Alt-Del">'
+          if (-not $html.Contains($htmlAnchor)) {
+            throw "Could not locate the noVNC Ctrl-Alt-Del toolbar anchor; refusing to patch an unknown HTML layout."
+          }
+          $taskManagerButton = @'
+          title="Send Ctrl-Alt-Del">
+          <input type="button" id="noVNC_task_manager_button" class="noVNC_button" value="Task Manager" title="Send Ctrl+Shift+Esc to Windows" style="width:auto;min-width:112px;padding:0 8px;font-size:12px;">
+'@
+          $html = $html.Replace($htmlAnchor, $taskManagerButton.TrimStart())
+          [System.IO.File]::WriteAllText($htmlPath, $html, [System.Text.UTF8Encoding]::new($false))
+
+          $uiPath = Join-Path $noVnc 'app\ui.js'
+          $ui = [System.IO.File]::ReadAllText($uiPath).Replace("`r`n", "`n")
+          $handlerAnchor = '            .addEventListener(''click'', UI.sendCtrlAltDel);'
+          if (-not $ui.Contains($handlerAnchor)) {
+            throw "Could not locate noVNC extra-key handler anchor; refusing to patch an unknown UI implementation."
+          }
+          $ui = $ui.Replace(
+            $handlerAnchor,
+            $handlerAnchor + "`n        document.getElementById(''noVNC_task_manager_button'').addEventListener(''click'', UI.sendTaskManager);"
+          )
+
+          $methodAnchor = @'
+              sendCtrlAltDel() {
+                  UI.rfb.sendCtrlAltDel();
+                  // See below
+                  UI.rfb.focus();
+                  UI.idleControlbar();
+              },
+'@
+          if (-not $ui.Contains($methodAnchor)) {
+            throw "Could not locate noVNC sendCtrlAltDel method; refusing to patch an unknown UI implementation."
+          }
+          $taskManagerMethod = @'
+              sendCtrlAltDel() {
+                  UI.rfb.sendCtrlAltDel();
+                  // See below
+                  UI.rfb.focus();
+                  UI.idleControlbar();
+              },
+              sendTaskManager() {
+                  if (!UI.rfb || !UI.connected) {
+                      UI.showStatus("Connect to the Windows desktop first.", "warning");
+                      return;
+                  }
+
+                  // Windows Task Manager shortcut: Ctrl+Shift+Esc.
+                  // Explicit key-down/key-up events avoid leaving modifiers stuck.
+                  const sequence = [
+                      [0xffe3, "ControlLeft", true],
+                      [0xffe1, "ShiftLeft", true],
+                      [0xff1b, "Escape", true],
+                      [0xff1b, "Escape", false],
+                      [0xffe1, "ShiftLeft", false],
+                      [0xffe3, "ControlLeft", false],
+                  ];
+                  for (const [keysym, code, down] of sequence) {
+                      UI.rfb.sendKey(keysym, code, down);
+                  }
+                  UI.rfb.focus();
+                  UI.idleControlbar();
+              },
+'@
+          $ui = $ui.Replace($methodAnchor, $taskManagerMethod.TrimStart())
+          [System.IO.File]::WriteAllText($uiPath, $ui, [System.Text.UTF8Encoding]::new($false))
+
+          if (-not (Select-String -Path $htmlPath -Pattern 'noVNC_task_manager_button' -Quiet) -or
+              -not (Select-String -Path $uiPath -Pattern 'sendTaskManager\(\)' -Quiet)) {
+            throw "Task Manager button patch verification failed."
+          }
+          Write-Host "[PASS] noVNC toolbar now includes a Task Manager button."
+          Write-Host "[PASS] Button sends the Windows Ctrl+Shift+Esc shortcut through the active RFB session."
+
           $bridge = Start-Process -FilePath 'python' -ArgumentList @(
             '-m', 'websockify', '--web', $noVnc,
             '127.0.0.1:6080', '127.0.0.1:5900'
@@ -205,6 +281,7 @@ jobs:
 
           - Runner: `windows-latest`
           - Desktop: Windows desktop through noVNC (touch and mouse input supported)
+          - Custom toolbar action: **Task Manager** sends `Ctrl+Shift+Esc` to Windows
           - Session duration: $env:SESSION_MINUTES minutes
           - Tunnel: Cloudflare Quick Tunnel (`trycloudflare.com`)
           - VNC listener: `127.0.0.1:5900` only; not exposed directly to the internet
