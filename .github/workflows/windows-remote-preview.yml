@@ -80,6 +80,8 @@ jobs:
             'VALUE_OF_ACCEPTRFBCONNECTIONS=1',
             'SET_LOOPBACKONLY=1',
             'VALUE_OF_LOOPBACKONLY=1',
+            'SET_ALLOWLOOPBACK=1',
+            'VALUE_OF_ALLOWLOOPBACK=1',
             'SET_USEVNCAUTHENTICATION=1',
             'VALUE_OF_USEVNCAUTHENTICATION=1',
             'SET_PASSWORD=1',
@@ -98,15 +100,29 @@ jobs:
           if (-not (Test-Path $server)) {
             throw "TightVNC server executable was not found after installation."
           }
+          $registryPath = 'HKLM:\\SOFTWARE\\TightVNC\\Server'
+          if (-not (Test-Path $registryPath)) {
+            throw "TightVNC server registry configuration was not created."
+          }
+          Set-ItemProperty -Path $registryPath -Name 'AllowLoopback' -Type DWord -Value 1
+          Set-ItemProperty -Path $registryPath -Name 'LoopbackOnly' -Type DWord -Value 1
+
           $service = Get-Service -Name 'tvnserver' -ErrorAction Stop
           if ($service.Status -ne 'Running') {
             Start-Service -Name 'tvnserver'
+          } else {
+            Restart-Service -Name 'tvnserver' -Force
           }
           Start-Sleep -Seconds 3
           if (-not (Test-NetConnection -ComputerName '127.0.0.1' -Port 5900 -InformationLevel Quiet)) {
             throw "TightVNC is not accepting local connections on port 5900."
           }
-          Write-Host "TightVNC is installed; VNC is restricted to loopback and password protected."
+          $allowLoopback = (Get-ItemProperty -Path $registryPath -Name 'AllowLoopback').AllowLoopback
+          $loopbackOnly = (Get-ItemProperty -Path $registryPath -Name 'LoopbackOnly').LoopbackOnly
+          if ($allowLoopback -ne 1 -or $loopbackOnly -ne 1) {
+            throw "TightVNC loopback policy verification failed."
+          }
+          Write-Host "TightVNC accepts local bridge connections only; VNC remains password protected."
 
       - name: Install noVNC and WebSocket bridge
         shell: pwsh
