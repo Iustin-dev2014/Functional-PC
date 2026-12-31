@@ -183,6 +183,7 @@ function Ensure-Bridge {
             if ($null -eq $live) { break }
             if ((Test-LocalPort -Port 6080) -and (Test-BridgeHttp)) {
                 Write-RecoveryLog "[NOVNC RECOVERED] HTTP /vnc.html returned 200; websockify PID $($bridge.Id)." -PublishSummary
+                $script:BridgeReadyLogged = $true
                 return $true
             }
         }
@@ -267,6 +268,7 @@ function Ensure-Tunnel {
         Save-RecoveryState
 
         Write-RecoveryLog "[TUNNEL RECOVERED] Cloudflare Quick Tunnel is online (PID $($tunnel.Id))." -PublishSummary
+        $script:TunnelReadyLogged = $true
         Write-RecoveryLog "[NEW BROWSER URL] $($script:State.DesktopUrl)" -PublishSummary
         Write-RecoveryLog "[OLD URL INVALID] Use only the replacement URL printed above." -PublishSummary
         return $true
