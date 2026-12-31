@@ -562,8 +562,30 @@ jobs:
           $ErrorActionPreference = 'Continue'
           foreach ($name in @('CLOUDFLARED_PID', 'WEBSOCKIFY_PID')) {
             $rawPid = [Environment]::GetEnvironmentVariable($name)
-            if ($rawPid -match '^\d+$') {
-              Stop-Process -Id ([int]$rawPid) -Force -ErrorAction SilentlyContinue
+            if ($rawPid -notmatch '^\d+          Stop-Service -Name 'tvnserver' -Force -ErrorAction SilentlyContinue
+          Write-Host "Temporary tunnel and desktop services have been stopped."
+) { continue }
+
+            $targetPid = [int]$rawPid
+            $candidate = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $targetPid" -ErrorAction SilentlyContinue
+            if (-not $candidate) { continue }
+
+            $isExpectedProcess = $false
+            if ($name -eq 'WEBSOCKIFY_PID') {
+              $isExpectedProcess = ($candidate.Name -match '^(python|pythonw)\.exe          Stop-Service -Name 'tvnserver' -Force -ErrorAction SilentlyContinue
+          Write-Host "Temporary tunnel and desktop services have been stopped."
+) -and
+                ($candidate.CommandLine -match '(?i)-m\s+websockify') -and
+                ($candidate.CommandLine -match '127\.0\.0\.1:6080')
+            } elseif ($name -eq 'CLOUDFLARED_PID') {
+              $isExpectedProcess = ($candidate.Name -ieq 'cloudflared.exe') -and
+                ($candidate.ExecutablePath -ieq (Join-Path $env:RUNNER_TEMP 'cloudflared.exe'))
+            }
+
+            if ($isExpectedProcess) {
+              Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
+            } else {
+              Write-Warning "Cleanup refused to stop stale/unverified PID $targetPid ($name)."
             }
           }
           Stop-Service -Name 'tvnserver' -Force -ErrorAction SilentlyContinue
