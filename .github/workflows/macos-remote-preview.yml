@@ -35,8 +35,8 @@ jobs:
       - name: Validate session settings
         shell: bash
         env:
-          SESSION_MINUTES_INPUT: \${{ inputs.session_minutes }}
-          VNC_PASSWORD_INPUT: \${{ inputs.vnc_password }}
+          SESSION_MINUTES_INPUT: ${{ inputs.session_minutes }}
+          VNC_PASSWORD_INPUT: ${{ inputs.vnc_password }}
         run: |
           set -euo pipefail
 
