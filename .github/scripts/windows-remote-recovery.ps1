@@ -10,6 +10,9 @@ $script:State = $null
 $script:LogPath = $null
 $script:SummaryPath = $null
 $script:SessionExpired = $false
+$script:VncReadyLogged = $false
+$script:BridgeReadyLogged = $false
+$script:TunnelReadyLogged = $false
 
 function Write-RecoveryLog {
     param(
@@ -113,6 +116,10 @@ function Stop-VerifiedProcess {
 function Ensure-VncService {
     try {
         if (Test-LocalPort -Port 5900) {
+            if (-not $script:VncReadyLogged) {
+                Write-RecoveryLog "[VNC RECOVERED] TightVNC listener is ready on 127.0.0.1:5900." -PublishSummary
+                $script:VncReadyLogged = $true
+            }
             return $true
         }
 
@@ -152,6 +159,10 @@ function Ensure-VncService {
 
 function Ensure-Bridge {
     if ((Test-LocalPort -Port 6080) -and (Test-BridgeHttp)) {
+        if (-not $script:BridgeReadyLogged) {
+            Write-RecoveryLog "[NOVNC RECOVERED] Existing websockify bridge is healthy; HTTP /vnc.html returned 200." -PublishSummary
+            $script:BridgeReadyLogged = $true
+        }
         return $true
     }
 
@@ -204,6 +215,10 @@ function Test-PublicTunnel {
 function Ensure-Tunnel {
     $process = Get-VerifiedProcess -Kind cloudflared
     if (($null -ne $process) -and (Test-PublicTunnel)) {
+        if (-not $script:TunnelReadyLogged) {
+            Write-RecoveryLog "[TUNNEL RECOVERED] Existing Cloudflare Quick Tunnel is externally reachable." -PublishSummary
+            $script:TunnelReadyLogged = $true
+        }
         return $true
     }
 
