@@ -147,7 +147,7 @@ jobs:
           $taskManagerButton = @'
           title="Send Ctrl-Alt-Del">
           <input type="button" id="noVNC_task_manager_button" class="noVNC_button" value="Task Manager" title="Send Ctrl+Shift+Esc to Windows" style="width:auto;min-width:112px;padding:0 8px;font-size:12px;">
-'@
+          '@
           $html = $html.Replace($htmlAnchor, $taskManagerButton.TrimStart())
           [System.IO.File]::WriteAllText($htmlPath, $html, [System.Text.UTF8Encoding]::new($false))
 
@@ -169,7 +169,7 @@ jobs:
                   UI.rfb.focus();
                   UI.idleControlbar();
               },
-'@
+          '@
           $methodAnchor = $methodAnchor.Replace("`r`n", "`n")
           if (-not $ui.Contains($methodAnchor)) {
             throw "Could not locate noVNC sendCtrlAltDel method; refusing to patch an unknown UI implementation."
@@ -203,7 +203,7 @@ jobs:
                   UI.rfb.focus();
                   UI.idleControlbar();
               },
-'@
+          '@
           $taskManagerMethod = $taskManagerMethod.Replace("`r`n", "`n").TrimStart([char[]]"`r`n")
           $ui = $ui.Replace($methodAnchor, $taskManagerMethod)
           [System.IO.File]::WriteAllText($uiPath, $ui, [System.Text.UTF8Encoding]::new($false))
