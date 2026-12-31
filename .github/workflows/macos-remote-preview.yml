@@ -1,0 +1,358 @@
+name: macOS Latest - Remote Desktop Preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_minutes:
+        description: "How long to keep the temporary macOS desktop online"
+        required: true
+        type: choice
+        options:
+          - "10"
+          - "20"
+          - "30"
+          - "60"
+        default: "20"
+      vnc_password:
+        description: "Temporary VNC password (exactly 8 ASCII digits; enter it again in the browser)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-remote-preview
+  cancel-in-progress: false
+
+jobs:
+  remote-desktop:
+    name: Prepare macOS and publish temporary browser desktop
+    runs-on: macos-15-intel
+    timeout-minutes: 70
+
+    steps:
+      - name: Validate session settings
+        shell: bash
+        env:
+          SESSION_MINUTES_INPUT: \${{ inputs.session_minutes }}
+          VNC_PASSWORD_INPUT: \${{ inputs.vnc_password }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$VNC_PASSWORD_INPUT" =~ ^[0-9]{8}$ ]]; then
+            echo "::error::VNC password must contain exactly 8 ASCII digits (0-9). The password itself is never printed."
+            exit 1
+          fi
+
+          case "$SESSION_MINUTES_INPUT" in
+            10|20|30|60) ;;
+            *)
+              echo "::error::Unsupported session duration."
+              exit 1
+              ;;
+          esac
+
+          echo "::add-mask::$VNC_PASSWORD_INPUT"
+          {
+            echo "SESSION_MINUTES=$SESSION_MINUTES_INPUT"
+            echo "VNC_PASSWORD=$VNC_PASSWORD_INPUT"
+          } >> "$GITHUB_ENV"
+
+          echo "Settings validated. Password is masked and will not be printed."
+
+      - name: Start macOS desktop, noVNC, Cloudflare tunnel and recovery supervisor
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+
+          KICKSTART="/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart"
+          NOVNC_PATH="$RUNNER_TEMP/noVNC"
+          VENV_PATH="$RUNNER_TEMP/remote-preview-venv"
+          BRIDGE_PID=""
+          TUNNEL_PID=""
+          CLOUDFLARED_BIN=""
+          CLOUDFLARED_LOG="$RUNNER_TEMP/cloudflared-macos.log"
+          PUBLIC_URL=""
+          DESKTOP_URL=""
+          TUNNEL_FAILURES=0
+          ITERATION=0
+
+          cleanup() {
+            set +e
+            echo "[CLEANUP] Stopping temporary macOS remote access services."
+
+            if [[ -n "$BRIDGE_PID" ]] && kill -0 "$BRIDGE_PID" 2>/dev/null; then
+              bridge_command="$(ps -p "$BRIDGE_PID" -o command= 2>/dev/null || true)"
+              if [[ "$bridge_command" == *"websockify"* && "$bridge_command" == *"127.0.0.1:6080"* ]]; then
+                kill "$BRIDGE_PID" 2>/dev/null || true
+                echo "[CLEANUP] Stopped verified websockify process."
+              else
+                echo "::warning::Cleanup refused to stop an unverified websockify PID."
+              fi
+            fi
+
+            if [[ -n "$TUNNEL_PID" ]] && kill -0 "$TUNNEL_PID" 2>/dev/null; then
+              tunnel_command="$(ps -p "$TUNNEL_PID" -o command= 2>/dev/null || true)"
+              if [[ "$tunnel_command" == *"cloudflared"* && "$tunnel_command" == *"tunnel"* ]]; then
+                kill "$TUNNEL_PID" 2>/dev/null || true
+                echo "[CLEANUP] Stopped verified cloudflared process."
+              else
+                echo "::warning::Cleanup refused to stop an unverified cloudflared PID."
+              fi
+            fi
+
+            if [[ -x "$KICKSTART" ]]; then
+              sudo "$KICKSTART" -deactivate -configure -access -off >/dev/null 2>&1 || true
+              echo "[CLEANUP] Apple Remote Management access disabled."
+            fi
+          }
+          trap cleanup EXIT INT TERM
+
+          echo "## macOS runner hardware" >> "$GITHUB_STEP_SUMMARY"
+          echo "---" >> "$GITHUB_STEP_SUMMARY"
+          system_profiler SPHardwareDataType | grep -E 'Model Name|Model Identifier|Chip|Processor Name|Total Number of Cores|Memory' >> "$GITHUB_STEP_SUMMARY" || true
+          echo "---" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Runner label: macos-15-intel" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Architecture: $(uname -m)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Session duration: $SESSION_MINUTES minutes" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "[1/5] Checking macOS Remote Management support..."
+          if [[ ! -x "$KICKSTART" ]]; then
+            echo "::error::Apple Remote Management kickstart utility was not found."
+            exit 1
+          fi
+
+          echo "[2/5] Enabling temporary VNC access..."
+          sudo "$KICKSTART" \
+            -activate \
+            -configure \
+            -access -on \
+            -allowAccessFor -allUsers \
+            -privs -all \
+            -clientopts -setvnclegacy -vnclegacy yes \
+            -clientopts -setvncpw -vncpw "$VNC_PASSWORD" \
+            -restart -agent
+
+          vnc_ready=0
+          for attempt in $(seq 1 30); do
+            if nc -z 127.0.0.1 5900 >/dev/null 2>&1; then
+              vnc_ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$vnc_ready" -ne 1 ]]; then
+            echo "::error::macOS Screen Sharing did not open local TCP port 5900."
+            exit 1
+          fi
+          echo "[PASS] Apple Remote Management is accepting local VNC connections."
+
+          echo "[3/5] Installing noVNC and an isolated Python bridge..."
+          git clone --depth 1 https://github.com/novnc/noVNC.git "$NOVNC_PATH"
+          test -f "$NOVNC_PATH/vnc.html"
+          python3 -m venv "$VENV_PATH"
+          "$VENV_PATH/bin/python" -m pip install --disable-pip-version-check --upgrade pip websockify
+
+          start_bridge() {
+            if [[ -n "$BRIDGE_PID" ]] && kill -0 "$BRIDGE_PID" 2>/dev/null; then
+              old_command="$(ps -p "$BRIDGE_PID" -o command= 2>/dev/null || true)"
+              if [[ "$old_command" == *"websockify"* && "$old_command" == *"127.0.0.1:6080"* ]]; then
+                kill "$BRIDGE_PID" 2>/dev/null || true
+                sleep 1
+              fi
+            fi
+
+            echo "[RECOVERY] Starting noVNC/websockify bridge..."
+            nohup "$VENV_PATH/bin/python" -m websockify --web "$NOVNC_PATH" \
+              127.0.0.1:6080 127.0.0.1:5900 \
+              > "$RUNNER_TEMP/websockify-macos.log" 2>&1 </dev/null &
+            BRIDGE_PID=$!
+
+            for attempt in $(seq 1 15); do
+              if ! kill -0 "$BRIDGE_PID" 2>/dev/null; then
+                echo "::warning::websockify exited during startup."
+                return 1
+              fi
+              if curl --silent --show-error --fail --max-time 4 \
+                http://127.0.0.1:6080/vnc.html >/dev/null 2>&1; then
+                echo "[RECOVERY OK] noVNC HTTP endpoint is ready (PID $BRIDGE_PID)."
+                return 0
+              fi
+              sleep 1
+            done
+
+            echo "::warning::websockify did not pass its local HTTP health check."
+            return 1
+          }
+
+          if ! start_bridge; then
+            cat "$RUNNER_TEMP/websockify-macos.log" || true
+            exit 1
+          fi
+
+          echo "[4/5] Installing Cloudflare Tunnel..."
+          if ! command -v brew >/dev/null 2>&1; then
+            echo "::error::Homebrew is not available on this macOS runner."
+            exit 1
+          fi
+          if ! brew list --versions cloudflared >/dev/null 2>&1; then
+            brew install cloudflared
+          fi
+          CLOUDFLARED_BIN="$(command -v cloudflared)"
+          "$CLOUDFLARED_BIN" --version
+
+          start_tunnel() {
+            if [[ -n "$TUNNEL_PID" ]] && kill -0 "$TUNNEL_PID" 2>/dev/null; then
+              old_command="$(ps -p "$TUNNEL_PID" -o command= 2>/dev/null || true)"
+              if [[ "$old_command" == *"cloudflared"* && "$old_command" == *"tunnel"* ]]; then
+                kill "$TUNNEL_PID" 2>/dev/null || true
+                sleep 1
+              fi
+            fi
+
+            : > "$CLOUDFLARED_LOG"
+            echo "[RECOVERY] Starting Cloudflare Quick Tunnel..."
+            nohup "$CLOUDFLARED_BIN" tunnel --no-autoupdate \
+              --url http://127.0.0.1:6080 \
+              --loglevel info --logfile "$CLOUDFLARED_LOG" \
+              > "$RUNNER_TEMP/cloudflared-macos-stdout.log" 2>&1 </dev/null &
+            TUNNEL_PID=$!
+
+            new_public_url=""
+            for attempt in $(seq 1 60); do
+              if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+                echo "::warning::cloudflared exited while creating the Quick Tunnel."
+                cat "$RUNNER_TEMP/cloudflared-macos-stdout.log" || true
+                return 1
+              fi
+
+              if [[ -f "$CLOUDFLARED_LOG" ]]; then
+                new_public_url="$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' "$CLOUDFLARED_LOG" | head -n 1 || true)"
+              fi
+              if [[ -n "$new_public_url" ]]; then
+                PUBLIC_URL="$new_public_url"
+                DESKTOP_URL="$PUBLIC_URL/vnc.html?autoconnect=true&reconnect=true&reconnect_delay=1000&resize=scale&quality=5&compression=1"
+                {
+                  echo ""
+                  echo "## macOS Remote Desktop is ready"
+                  echo ""
+                  echo "**Browser URL:** $DESKTOP_URL"
+                  echo ""
+                  echo "**VNC password:** the exact 8-digit password entered when starting this workflow. It is masked and is never printed."
+                  echo ""
+                  echo "- macOS Screen Sharing / Apple Remote Management"
+                  echo "- noVNC browser client + Python websockify"
+                  echo "- Cloudflare Quick Tunnel (temporary trycloudflare.com hostname)"
+                  echo "- VNC target: 127.0.0.1:5900; browser bridge: 127.0.0.1:6080"
+                  echo "- Session: $SESSION_MINUTES minutes"
+                  echo ""
+                  echo "### Connection procedure"
+                  echo "1. Open the Browser URL in a new tab."
+                  echo "2. Wait for noVNC to connect, or press Connect."
+                  echo "3. Enter the same 8-digit VNC password supplied to this workflow."
+                  echo "4. On mobile, use the noVNC toolbar for touch and keyboard controls."
+                  echo "5. Keep this GitHub Actions run active. Cancelling the run or runner shutdown ends the session."
+                  echo ""
+                  echo "**Security:** Apple legacy VNC authentication is not end-to-end encrypted and has weak protocol-level authentication. This workflow uses a temporary password and publishes the browser bridge through the temporary tunnel; never reuse a personal password."
+                  echo ""
+                  echo "**Limitation:** GitHub-hosted runners are ephemeral. The workflow cannot prevent GitHub from shutting down or cancelling the runner."
+                } >> "$GITHUB_STEP_SUMMARY"
+
+                echo "============================================================"
+                echo "[BROWSER URL] $DESKTOP_URL"
+                echo "[PASS] Cloudflare Quick Tunnel is running (PID $TUNNEL_PID)."
+                echo "============================================================"
+                return 0
+              fi
+              sleep 2
+            done
+
+            echo "::warning::Timed out waiting for the Cloudflare Quick Tunnel URL."
+            cat "$CLOUDFLARED_LOG" || true
+            return 1
+          }
+
+          if ! start_tunnel; then
+            exit 1
+          fi
+
+          echo "[5/5] Starting runtime health monitor and automatic recovery..."
+          echo "- Local VNC TCP health: every 5 seconds" >> "$GITHUB_STEP_SUMMARY"
+          echo "- noVNC process and HTTP health: every 5 seconds" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Cloudflare process and external URL health: every 30 seconds" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Replacement Quick Tunnel URLs are printed in logs and appended to the summary." >> "$GITHUB_STEP_SUMMARY"
+
+          START_SECONDS=$SECONDS
+          SESSION_SECONDS=$((SESSION_MINUTES * 60))
+          while (( SECONDS - START_SECONDS < SESSION_SECONDS )); do
+            sleep 5
+            ITERATION=$((ITERATION + 1))
+
+            if ! nc -z 127.0.0.1 5900 >/dev/null 2>&1; then
+              echo "::warning::[WATCHDOG] macOS VNC port 5900 is unavailable; restarting Apple Remote Management."
+              sudo "$KICKSTART" -restart -agent || true
+              vnc_recovered=0
+              for attempt in $(seq 1 20); do
+                if nc -z 127.0.0.1 5900 >/dev/null 2>&1; then
+                  vnc_recovered=1
+                  echo "[RECOVERY OK] macOS VNC listener restored."
+                  break
+                fi
+                sleep 1
+              done
+              if [[ "$vnc_recovered" -ne 1 ]]; then
+                echo "::warning::[WATCHDOG] VNC recovery did not succeed; the next health cycle will retry."
+              fi
+            fi
+
+            bridge_ok=0
+            if [[ -n "$BRIDGE_PID" ]] && kill -0 "$BRIDGE_PID" 2>/dev/null &&
+              curl --silent --fail --max-time 4 http://127.0.0.1:6080/vnc.html >/dev/null 2>&1; then
+              bridge_ok=1
+            fi
+            if [[ "$bridge_ok" -ne 1 ]]; then
+              echo "::warning::[WATCHDOG] noVNC bridge health check failed."
+              if ! start_bridge; then
+                echo "::warning::[WATCHDOG] Bridge recovery failed; it will be retried."
+              fi
+            fi
+
+            if (( ITERATION % 6 == 0 )); then
+              tunnel_ok=0
+              if [[ -n "$TUNNEL_PID" ]] && kill -0 "$TUNNEL_PID" 2>/dev/null &&
+                curl --silent --fail --max-time 10 "$PUBLIC_URL/vnc.html" >/dev/null 2>&1; then
+                tunnel_ok=1
+              fi
+
+              if [[ "$tunnel_ok" -eq 1 ]]; then
+                TUNNEL_FAILURES=0
+                remaining=$((SESSION_SECONDS - (SECONDS - START_SECONDS)))
+                echo "[HEALTH OK] macOS VNC, noVNC and public tunnel are responding; approximately $remaining seconds remain."
+              else
+                TUNNEL_FAILURES=$((TUNNEL_FAILURES + 1))
+                echo "::warning::[WATCHDOG] Cloudflare tunnel external health check failed ($TUNNEL_FAILURES/3)."
+                if (( TUNNEL_FAILURES >= 3 )); then
+                  if start_tunnel; then
+                    TUNNEL_FAILURES=0
+                    echo "::notice title=New macOS browser URL::The previous Quick Tunnel URL is invalid. Open the replacement URL printed in the workflow logs and summary."
+                    {
+                      echo ""
+                      echo "### macOS Remote Desktop connection restored"
+                      echo ""
+                      echo "**NEW browser URL:** $DESKTOP_URL"
+                      echo ""
+                      echo "The previous Quick Tunnel URL is invalid. Open the new URL above in a new browser tab."
+                      echo "Recovery time: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+                    } >> "$GITHUB_STEP_SUMMARY"
+                  else
+                    echo "::warning::[WATCHDOG] Tunnel restart failed; the next health cycle will retry."
+                  fi
+                fi
+              fi
+            fi
+          done
+
+          echo "Requested macOS desktop session duration has elapsed."
+          echo "The cleanup handler will disable Remote Management and stop the temporary tunnel and bridge."
