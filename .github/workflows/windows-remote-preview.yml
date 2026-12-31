@@ -401,28 +401,40 @@ jobs:
           }
 
           function Stop-TrackedProcess([string]$Name) {
+            $candidates = @()
             $rawPid = [Environment]::GetEnvironmentVariable($Name)
-            if ($rawPid -notmatch '^\d+$') { return }
-
-            $targetPid = [int]$rawPid
-            $candidate = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $targetPid" -ErrorAction SilentlyContinue
-            if (-not $candidate) { return }
-
-            $isExpectedProcess = $false
-            if ($Name -eq 'WEBSOCKIFY_PID') {
-              $isExpectedProcess = ($candidate.Name -match '^(python|pythonw)\.exe$') -and
-                ($candidate.CommandLine -match '(?i)-m\s+websockify') -and
-                ($candidate.CommandLine -match '127\.0\.0\.1:6080')
-            } elseif ($Name -eq 'CLOUDFLARED_PID') {
-              $isExpectedProcess = ($candidate.Name -ieq 'cloudflared.exe') -and
-                ($candidate.ExecutablePath -ieq $env:CLOUDFLARED_PATH)
+            $targetPid = 0
+            if ([int]::TryParse([string]$rawPid, [ref]$targetPid)) {
+              $pidCandidate = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $targetPid" -ErrorAction SilentlyContinue
+              if ($pidCandidate) { $candidates += $pidCandidate }
             }
-
-            if ($isExpectedProcess) {
-              Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
-              try { Wait-Process -Id $targetPid -Timeout 8 -ErrorAction SilentlyContinue } catch { Write-Verbose "Process wait ended before timeout: $($_.Exception.Message)" }
-            } else {
-              Write-Warning "[WATCHDOG] PID $targetPid no longer identifies the expected $Name process; refusing to terminate it."
+            if ($Name -eq 'WEBSOCKIFY_PID') {
+              $candidates += @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+                ($_.Name -match '^(python|pythonw)\.exe$') -and
+                ($_.CommandLine -match '(?i)-m\s+websockify') -and
+                ($_.CommandLine -match '127\.0\.0\.1:6080') -and
+                ($_.CommandLine -match [regex]::Escape($env:NOVNC_PATH))
+              })
+            } elseif ($Name -eq 'CLOUDFLARED_PID') {
+              $candidates += @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+                ($_.Name -ieq 'cloudflared.exe') -and
+                ($_.ExecutablePath -ieq $env:CLOUDFLARED_PATH) -and
+                ($_.CommandLine -match '(?i)\btunnel\b') -and
+                ($_.CommandLine -match '127\.0\.0\.1:6080')
+              })
+            }
+            foreach ($candidate in @($candidates | Sort-Object ProcessId -Unique)) {
+              $isExpectedProcess = $false
+              if ($Name -eq 'WEBSOCKIFY_PID') {
+                $isExpectedProcess = ($candidate.Name -match '^(python|pythonw)\.exe$') -and ($candidate.CommandLine -match '(?i)-m\s+websockify') -and ($candidate.CommandLine -match '127\.0\.0\.1:6080') -and ($candidate.CommandLine -match [regex]::Escape($env:NOVNC_PATH))
+              } elseif ($Name -eq 'CLOUDFLARED_PID') {
+                $isExpectedProcess = ($candidate.Name -ieq 'cloudflared.exe') -and ($candidate.ExecutablePath -ieq $env:CLOUDFLARED_PATH) -and ($candidate.CommandLine -match '(?i)\btunnel\b')
+              }
+              if ($isExpectedProcess) {
+                Stop-Process -Id ([int]$candidate.ProcessId) -Force -ErrorAction SilentlyContinue
+                try { Wait-Process -Id ([int]$candidate.ProcessId) -Timeout 8 -ErrorAction SilentlyContinue } catch { Write-Verbose "Process wait ended before timeout: $($_.Exception.Message)" }
+                Write-Host "[RECOVERY] Stopped verified $Name process PID $($candidate.ProcessId)."
+              }
             }
           }
 
@@ -456,25 +468,27 @@ jobs:
           }
 
           function Test-BridgeHealth {
-            $process = $null
-            if ($env:WEBSOCKIFY_PID -match '^\d+$') {
-              $process = Get-Process -Id ([int]$env:WEBSOCKIFY_PID) -ErrorAction SilentlyContinue
-            }
+            $process = Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+              ($_.Name -match '^(python|pythonw)\.exe$') -and
+              ($_.CommandLine -match '(?i)-m\s+websockify') -and
+              ($_.CommandLine -match '127\.0\.0\.1:6080') -and
+              ($_.CommandLine -match [regex]::Escape($env:NOVNC_PATH))
+            } | Select-Object -First 1
             if (-not $process) { return $false }
-            if (-not (Test-NetConnection -ComputerName '127.0.0.1' -Port 6080 -InformationLevel Quiet -WarningAction SilentlyContinue)) {
-              return $false
-            }
+            if (-not (Test-NetConnection -ComputerName '127.0.0.1' -Port 6080 -InformationLevel Quiet -WarningAction SilentlyContinue)) { return $false }
             try {
               $response = Invoke-WebRequest -Uri 'http://127.0.0.1:6080/vnc.html' -UseBasicParsing -TimeoutSec 5
               return ($response.StatusCode -eq 200)
-            } catch {
-              return $false
-            }
+            } catch { return $false }
           }
           function Test-TunnelHealth {
-            $tunnelPid = 0
-            if (-not [int]::TryParse([string]$env:CLOUDFLARED_PID, [ref]$tunnelPid)) { return $false }
-            if (-not (Get-Process -Id $tunnelPid -ErrorAction SilentlyContinue)) { return $false }
+            $process = Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+              ($_.Name -ieq 'cloudflared.exe') -and
+              ($_.ExecutablePath -ieq $env:CLOUDFLARED_PATH) -and
+              ($_.CommandLine -match '(?i)\btunnel\b') -and
+              ($_.CommandLine -match '127\.0\.0\.1:6080')
+            } | Select-Object -First 1
+            if (-not $process) { return $false }
             $publicUrl = [string]$env:PUBLIC_TUNNEL_URL
             if ([string]::IsNullOrWhiteSpace($publicUrl)) { $publicUrl = ([string]$env:DESKTOP_URL -replace '/vnc\.html.*$', '') }
             if ([string]::IsNullOrWhiteSpace($publicUrl)) { return $false }
