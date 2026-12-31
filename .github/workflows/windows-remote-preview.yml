@@ -32,6 +32,9 @@ jobs:
     timeout-minutes: 65
 
     steps:
+      - name: Checkout repository recovery scripts
+        uses: actions/checkout@v4
+
       - name: Validate session settings
         shell: pwsh
         env:
@@ -130,7 +133,14 @@ jobs:
           $ErrorActionPreference = 'Stop'
           python --version
           git --version
-          python -m pip install --disable-pip-version-check --upgrade websockify
+          $pythonExe = (Get-Command python -ErrorAction Stop).Source
+          $websockifyModules = Join-Path $env:RUNNER_TEMP 'websockify-site'
+          New-Item -ItemType Directory -Path $websockifyModules -Force | Out-Null
+          python -m pip install --disable-pip-version-check --upgrade --target $websockifyModules websockify
+          $env:PYTHONPATH = $websockifyModules
+          "PYTHON_EXE=$pythonExe" >> $env:GITHUB_ENV
+          "WEBSOCKIFY_MODULES=$websockifyModules" >> $env:GITHUB_ENV
+          "PYTHONPATH=$websockifyModules" >> $env:GITHUB_ENV
           $noVnc = Join-Path $env:RUNNER_TEMP 'noVNC'
           git clone --depth 1 https://github.com/novnc/noVNC.git $noVnc
           if (-not (Test-Path (Join-Path $noVnc 'vnc.html'))) {
