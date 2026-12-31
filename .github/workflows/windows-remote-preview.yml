@@ -625,6 +625,7 @@ jobs:
             DeadlineUtc = $deadlineUtc.ToString('o')
             PythonPath = [string]$env:PYTHON_EXE
             PythonModules = [string]$env:WEBSOCKIFY_MODULES
+            RuntimeDirectory = [string]$env:RUNNER_TEMP
             NoVncPath = [string]$env:NOVNC_PATH
             CloudflaredPath = [string]$env:CLOUDFLARED_PATH
             CloudflaredLog = [string]$env:CLOUDFLARED_LOG
