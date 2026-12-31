@@ -286,6 +286,7 @@ jobs:
 
           $desktopUrl = "$publicUrl/vnc.html?autoconnect=true&reconnect=true&reconnect_delay=1000&resize=scale&quality=5&compression=1"
           "DESKTOP_URL=$desktopUrl" >> $env:GITHUB_ENV
+          "PUBLIC_TUNNEL_URL=$publicUrl" >> $env:GITHUB_ENV
           "desktop_url=$desktopUrl" >> $env:GITHUB_OUTPUT
           @"
           ## Windows Remote Desktop is ready
@@ -495,6 +496,7 @@ jobs:
                 $newDesktopUrl = "$newPublicUrl/vnc.html?autoconnect=true&reconnect=true&reconnect_delay=1000&resize=scale&quality=5&compression=1"
                 Write-GitHubEnvironment 'DESKTOP_URL' $newDesktopUrl
                 Write-GitHubEnvironment 'PUBLIC_TUNNEL_URL' $newPublicUrl
+                Write-GitHubEnvironment 'PUBLIC_TUNNEL_URL' $newPublicUrl
                 $newDesktopUrl | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
                 @"
 
@@ -635,7 +637,7 @@ jobs:
             DesktopUrl = [string]$env:DESKTOP_URL
           }
           $state | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $statePath -Encoding UTF8
-          $powershellExe = Join-Path $PSHOME 'powershell.exe'
+          $powershellExe = (Get-Command pwsh.exe -ErrorAction Stop).Source
           $arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $recoveryScript + '" -StatePath "' + $statePath + '"'
           $action = New-ScheduledTaskAction -Execute $powershellExe -Argument $arguments
           $trigger = New-ScheduledTaskTrigger -AtStartup
