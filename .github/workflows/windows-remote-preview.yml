@@ -14,7 +14,7 @@ on:
           - "60"
         default: "20"
       vnc_password:
-        description: "Temporary VNC password (exactly 8 letters/numbers; enter it again in the browser)"
+        description: "Temporary VNC password (exactly 8 ASCII digits; enter it again in the browser)"
         required: true
         type: string
 
