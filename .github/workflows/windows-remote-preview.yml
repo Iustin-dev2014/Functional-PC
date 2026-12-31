@@ -343,6 +343,14 @@ jobs:
           $recoveryLog = Join-Path $env:RUNNER_TEMP 'windows-remote-recovery.log'
           $taskName = "FunctionalPC-RemotePreview-Recovery-$env:GITHUB_RUN_ID"
           Copy-Item -LiteralPath $recoverySource -Destination $recoveryScript -Force
+          $parseTokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile($recoverySource, [ref]$parseTokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count -gt 0) {
+            $parseErrors | ForEach-Object { Write-Error $_.Message }
+            throw "Windows startup recovery script contains PowerShell syntax errors."
+          }
+          Write-Host "[BOOT RECOVERY VALIDATED] Startup recovery PowerShell syntax passed parser validation."
           $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
           $initialBootUtc = ([datetime]$os.LastBootUpTime).ToUniversalTime()
           $deadlineUtc = (Get-Date).ToUniversalTime().AddMinutes([int]$env:SESSION_MINUTES)
@@ -539,7 +547,6 @@ jobs:
 
                 $newDesktopUrl = "$newPublicUrl/vnc.html?autoconnect=true&reconnect=true&reconnect_delay=1000&resize=scale&quality=5&compression=1"
                 Write-GitHubEnvironment 'DESKTOP_URL' $newDesktopUrl
-                Write-GitHubEnvironment 'PUBLIC_TUNNEL_URL' $newPublicUrl
                 Write-GitHubEnvironment 'PUBLIC_TUNNEL_URL' $newPublicUrl
                 $newDesktopUrl | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
                 @"
