@@ -112,6 +112,10 @@ function Stop-VerifiedProcess {
 
 function Ensure-VncService {
     try {
+        if (Test-LocalPort -Port 5900) {
+            return $true
+        }
+
         $service = Get-Service -Name 'tvnserver' -ErrorAction Stop
         if ($service.Status -ne 'Running') {
             Write-RecoveryLog "[RECOVERY] Starting TightVNC service (current state: $($service.Status))."
