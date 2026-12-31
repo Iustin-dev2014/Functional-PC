@@ -23,7 +23,7 @@ permissions:
 
 concurrency:
   group: windows-remote-preview
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   remote-desktop:
@@ -149,7 +149,14 @@ jobs:
           if (-not (Test-NetConnection -ComputerName '127.0.0.1' -Port 6080 -InformationLevel Quiet)) {
             throw "The noVNC web endpoint did not start on port 6080."
           }
-          Write-Host "noVNC and WebSocket bridge are ready."
+          $http = Invoke-WebRequest -Uri 'http://127.0.0.1:6080/vnc.html' -UseBasicParsing -TimeoutSec 10
+          if ($http.StatusCode -ne 200) {
+            throw "noVNC HTTP validation failed with status $($http.StatusCode)."
+          }
+          Write-Host "[PASS] Python/websockify process is running (PID $($bridge.Id))."
+          Write-Host "[PASS] Local TCP endpoint 127.0.0.1:6080 is accepting connections."
+          Write-Host "[PASS] GET /vnc.html returned HTTP $($http.StatusCode)."
+          Write-Host "[PASS] noVNC browser client and WebSocket bridge are ready."
 
       - name: Install and start Cloudflare Quick Tunnel
         id: tunnel
@@ -200,11 +207,37 @@ jobs:
           - Desktop: Windows desktop through noVNC (touch and mouse input supported)
           - Session duration: $env:SESSION_MINUTES minutes
           - Tunnel: Cloudflare Quick Tunnel (`trycloudflare.com`)
+          - VNC listener: `127.0.0.1:5900` only; not exposed directly to the internet
+          - Browser/WebSocket bridge: `127.0.0.1:6080`
+          - Authentication: VNC password configured at dispatch; the password is masked in logs
+          - Startup validation: local VNC TCP listener, WebSocket bridge process, local HTTP endpoint and Cloudflare tunnel process
+          - Runtime validation: bridge and tunnel process liveness plus local HTTP response checks
 
-          Open the URL, press **Connect** if it does not connect automatically, and enter your VNC password. The URL stops working when this workflow ends.
+          ### Exact connection procedure
+          1. Open this **Browser URL** in a new browser tab. Do not open the Actions job log or the runner terminal.
+          2. Wait for the noVNC page to load. It is a browser-based remote desktop client, not a terminal session.
+          3. If the page does not connect automatically, press **Connect** once.
+          4. Enter the same 8-digit VNC password supplied in the workflow form.
+          5. On a phone, use the noVNC control bar to show the on-screen keyboard and enable touch/mouse controls.
+          6. Keep the GitHub Actions run active. Closing/cancelling the run or a GitHub-hosted runner shutdown terminates the desktop and invalidates the URL.
+
+          ### What this workflow does
+          - Provisions a fresh, temporary Windows GitHub-hosted runner (`windows-latest`). It does not create a persistent VM or save files after the runner is destroyed.
+          - Installs TightVNC Server and configures it to accept loopback connections only.
+          - Clones the official noVNC browser client and installs the Python `websockify` bridge.
+          - Starts Cloudflare Quick Tunnel to publish only the local noVNC HTTP/WebSocket endpoint.
+          - Validates each local service and prints diagnostics if a process exits or a health check fails.
+          - Keeps the runner alive for the selected duration, subject to GitHub-hosted runner availability and any external cancellation/shutdown.
+          - Stops the temporary services during normal cleanup.
+
+          **Important limitation:** this is a temporary interactive preview on a GitHub-hosted CI runner. GitHub can terminate a hosted runner independently of this script; the workflow cannot prevent a platform shutdown. The selected duration is a requested maximum, not a guaranteed uptime SLA.
           "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
-          Write-Host "Temporary desktop URL: $desktopUrl"
+          Write-Host "[PASS] Cloudflare tunnel process is running (PID $($tunnel.Id))."
+          Write-Host "[PASS] Quick Tunnel URL was extracted from the cloudflared log."
+          Write-Host "[INFO] Browser client: $desktopUrl"
+          Write-Host "[INFO] VNC target is loopback-only; do not connect to port 5900 from the public internet."
+          Write-Host "[INFO] Keep this Actions run active while using the desktop."
 
       - name: Keep the Windows desktop online
         shell: pwsh
@@ -212,12 +245,31 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Write-Host "Remote desktop is online for $env:SESSION_MINUTES minutes."
           $deadline = (Get-Date).AddMinutes([int]$env:SESSION_MINUTES)
+          $iteration = 0
           while ((Get-Date) -lt $deadline) {
             $remaining = [math]::Max(0, [int]($deadline - (Get-Date)).TotalSeconds)
             if ($remaining -le 0) { break }
-            Start-Sleep -Seconds ([math]::Min(30, $remaining))
+            Start-Sleep -Seconds ([math]::Min(15, $remaining))
+            $iteration++
+            $bridgeProcess = Get-Process -Id ([int]$env:WEBSOCKIFY_PID) -ErrorAction SilentlyContinue
+            $tunnelProcess = Get-Process -Id ([int]$env:CLOUDFLARED_PID) -ErrorAction SilentlyContinue
+            if (-not $bridgeProcess) {
+              throw "Health check failed: websockify process PID $env:WEBSOCKIFY_PID is no longer running."
+            }
+            if (-not $tunnelProcess) {
+              throw "Health check failed: cloudflared process PID $env:CLOUDFLARED_PID is no longer running."
+            }
             if (-not (Test-NetConnection -ComputerName '127.0.0.1' -Port 6080 -InformationLevel Quiet)) {
-              throw "The noVNC endpoint stopped responding."
+              throw "Health check failed: local noVNC endpoint 127.0.0.1:6080 stopped accepting TCP connections."
+            }
+            if (($iteration % 4) -eq 0) {
+              try {
+                $health = Invoke-WebRequest -Uri 'http://127.0.0.1:6080/vnc.html' -UseBasicParsing -TimeoutSec 8
+                if ($health.StatusCode -ne 200) { throw "HTTP $($health.StatusCode)" }
+                Write-Host "[HEALTH OK] Desktop bridge HTTP $($health.StatusCode); websockify PID $($bridgeProcess.Id); cloudflared PID $($tunnelProcess.Id); approx. $remaining seconds remaining."
+              } catch {
+                throw "Health check failed: noVNC HTTP endpoint is not healthy. $($_.Exception.Message)"
+              }
             }
           }
           Write-Host "Requested desktop session duration has elapsed."
