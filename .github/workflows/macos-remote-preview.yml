@@ -131,8 +131,7 @@ jobs:
             -access -on \
             -allowAccessFor -allUsers \
             -privs -all \
-            -clientopts -setvnclegacy -vnclegacy yes \
-            -clientopts -setvncpw -vncpw "$VNC_PASSWORD" \
+            -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw "$VNC_PASSWORD" \
             -restart -agent
 
           vnc_ready=0
