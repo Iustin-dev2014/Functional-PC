@@ -518,7 +518,10 @@ jobs:
               throw "Initial recovery failed: websockify could not be restored after 5 attempts."
             }
           }
-          if (-not (Get-Process -Id ([int]$env:CLOUDFLARED_PID) -ErrorAction SilentlyContinue)) {
+          $initialTunnelPid = 0
+          $initialTunnelAlive = [int]::TryParse([string]$env:CLOUDFLARED_PID, [ref]$initialTunnelPid)
+          if (-not $initialTunnelAlive -or -not (Get-Process -Id $initialTunnelPid -ErrorAction SilentlyContinue)) {
+            Write-Host "[RECOVERY START] Initial Cloudflare PID is missing or invalid; starting a new tunnel."
             if (-not (Start-TunnelWithRecovery)) {
               throw "Initial recovery failed: cloudflared could not be restored after 5 attempts."
             }
