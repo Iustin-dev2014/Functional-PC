@@ -159,7 +159,7 @@ jobs:
           }
           $ui = $ui.Replace(
             $handlerAnchor,
-            $handlerAnchor + "`n        document.getElementById(''noVNC_task_manager_button'').addEventListener(''click'', UI.sendTaskManager);"
+            $handlerAnchor + "`n        document.getElementById('noVNC_task_manager_button').addEventListener('click', UI.sendTaskManager);"
           )
 
           $methodAnchor = @'
