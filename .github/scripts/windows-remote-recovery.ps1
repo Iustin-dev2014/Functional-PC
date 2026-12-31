@@ -132,6 +132,7 @@ function Ensure-VncService {
         for ($attempt = 1; $attempt -le 8; $attempt++) {
             if (Test-LocalPort -Port 5900) {
                 Write-RecoveryLog "[VNC RECOVERED] TightVNC is accepting connections on 127.0.0.1:5900." -PublishSummary
+                $script:VncReadyLogged = $true
                 return $true
             }
             Start-Sleep -Seconds 2
@@ -143,6 +144,7 @@ function Ensure-VncService {
         for ($attempt = 1; $attempt -le 10; $attempt++) {
             if (Test-LocalPort -Port 5900) {
                 Write-RecoveryLog "[VNC RECOVERED] TightVNC listener returned after service restart." -PublishSummary
+                $script:VncReadyLogged = $true
                 return $true
             }
             Start-Sleep -Seconds 2
