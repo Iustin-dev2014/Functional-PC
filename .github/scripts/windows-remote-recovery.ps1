@@ -263,6 +263,7 @@ try {
     }
 
     $script:State = Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+    $env:PYTHONPATH = [string]$script:State.PythonModules
     $script:LogPath = [string]$script:State.RecoveryLog
     $script:SummaryPath = [string]$script:State.SummaryPath
 
