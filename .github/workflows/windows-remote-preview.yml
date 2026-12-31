@@ -356,10 +356,39 @@ jobs:
 
             if ($isExpectedProcess) {
               Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
-              try { Wait-Process -Id $targetPid -Timeout 8 -ErrorAction SilentlyContinue } catch {}
+              try { Wait-Process -Id $targetPid -Timeout 8 -ErrorAction SilentlyContinue } catch { Write-Verbose "Process wait ended before timeout: $($_.Exception.Message)" }
             } else {
               Write-Warning "[WATCHDOG] PID $targetPid no longer identifies the expected $Name process; refusing to terminate it."
             }
+          }
+
+          function Test-VncHealth {
+            return (Test-NetConnection -ComputerName '127.0.0.1' -Port 5900 -InformationLevel Quiet -WarningAction SilentlyContinue)
+          }
+
+          function Ensure-VncServer {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              try {
+                $service = Get-Service -Name 'tvnserver' -ErrorAction Stop
+                if ($service.Status -ne 'Running') {
+                  Write-Warning "[RECOVERY] TightVNC service is $($service.Status); starting it (attempt $attempt/3)."
+                  Start-Service -Name 'tvnserver' -ErrorAction Stop
+                }
+                for ($wait = 0; $wait -lt 10; $wait++) {
+                  Start-Sleep -Seconds 2
+                  if (Test-VncHealth) {
+                    Write-Host "[HEALTH OK] TightVNC is accepting local connections on 127.0.0.1:5900."
+                    return $true
+                  }
+                }
+                Write-Warning "[RECOVERY] TightVNC service is running but port 5900 is not ready; restarting the service."
+                Restart-Service -Name 'tvnserver' -Force -ErrorAction Stop
+              } catch {
+                Write-Warning "[RECOVERY] TightVNC recovery attempt $attempt failed: $($_.Exception.Message)"
+              }
+              Start-Sleep -Seconds (2 * $attempt)
+            }
+            return $false
           }
 
           function Test-BridgeHealth {
@@ -470,6 +499,9 @@ jobs:
           Write-Host "Remote desktop supervisor active for $env:SESSION_MINUTES minutes."
           Write-Host "[INFO] Automatic recovery is enabled for websockify and cloudflared."
           Write-Host "[INFO] A restarted Quick Tunnel receives a NEW hostname; the replacement URL is printed and added to the step summary."
+          if (-not (Ensure-VncServer)) {
+            throw "Initial recovery failed: TightVNC could not be restored after 3 attempts."
+          }
           if (-not (Test-BridgeHealth)) {
             if (-not (Start-BridgeWithRecovery)) {
               throw "Initial recovery failed: websockify could not be restored after 5 attempts."
@@ -485,6 +517,13 @@ jobs:
             Start-Sleep -Seconds 5
             $iteration++
             $remaining = [math]::Max(0, [int]($deadline - (Get-Date)).TotalSeconds)
+
+            if (-not (Test-VncHealth)) {
+              Write-Warning "[WATCHDOG] TightVNC port 5900 is unavailable; attempting service recovery."
+              if (-not (Ensure-VncServer)) {
+                Write-Warning "[WATCHDOG] TightVNC recovery attempts exhausted; supervisor will retry."
+              }
+            }
 
             if (-not (Test-BridgeHealth)) {
               $bridgeFailures++
