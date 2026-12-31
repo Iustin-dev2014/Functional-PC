@@ -124,7 +124,7 @@ function Ensure-VncService {
 
         for ($attempt = 1; $attempt -le 8; $attempt++) {
             if (Test-LocalPort -Port 5900) {
-                Write-RecoveryLog "[VNC RECOVERED] TightVNC is accepting connections on 127.0.0.1:5900."
+                Write-RecoveryLog "[VNC RECOVERED] TightVNC is accepting connections on 127.0.0.1:5900." -PublishSummary
                 return $true
             }
             Start-Sleep -Seconds 2
@@ -135,7 +135,7 @@ function Ensure-VncService {
 
         for ($attempt = 1; $attempt -le 10; $attempt++) {
             if (Test-LocalPort -Port 5900) {
-                Write-RecoveryLog "[VNC RECOVERED] TightVNC listener returned after service restart."
+                Write-RecoveryLog "[VNC RECOVERED] TightVNC listener returned after service restart." -PublishSummary
                 return $true
             }
             Start-Sleep -Seconds 2
@@ -155,7 +155,7 @@ function Ensure-Bridge {
         return $true
     }
 
-    Write-RecoveryLog "[RECOVERY START] noVNC/websockify is missing or unhealthy; restarting bridge."
+    Write-RecoveryLog "[RECOVERY START] noVNC/websockify is missing or unhealthy; restarting bridge." -PublishSummary
     Stop-VerifiedProcess -Kind websockify
 
     try {
@@ -171,7 +171,7 @@ function Ensure-Bridge {
             $live = Get-Process -Id $bridge.Id -ErrorAction SilentlyContinue
             if ($null -eq $live) { break }
             if ((Test-LocalPort -Port 6080) -and (Test-BridgeHttp)) {
-                Write-RecoveryLog "[NOVNC RECOVERED] HTTP /vnc.html returned 200; websockify PID $($bridge.Id)."
+                Write-RecoveryLog "[NOVNC RECOVERED] HTTP /vnc.html returned 200; websockify PID $($bridge.Id)." -PublishSummary
                 return $true
             }
         }
@@ -207,7 +207,7 @@ function Ensure-Tunnel {
         return $true
     }
 
-    Write-RecoveryLog "[RECOVERY START] Cloudflare tunnel is absent or externally unhealthy; creating a replacement Quick Tunnel."
+    Write-RecoveryLog "[RECOVERY START] Cloudflare tunnel is absent or externally unhealthy; creating a replacement Quick Tunnel." -PublishSummary
     Stop-VerifiedProcess -Kind cloudflared
 
     try {
