@@ -671,9 +671,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Continue'
 
-          if (-not [string]::IsNullOrWhiteSpace($env:BOOT_RECOVERY_TASK_NAME)) {
-            Unregister-ScheduledTask -TaskName $env:BOOT_RECOVERY_TASK_NAME -Confirm:$false -ErrorAction SilentlyContinue
-            Write-Host "[CLEANUP] Removed Windows startup recovery task '$env:BOOT_RECOVERY_TASK_NAME'."
+          $recoveryTaskName = [string]$env:BOOT_RECOVERY_TASK_NAME
+          if ([string]::IsNullOrWhiteSpace($recoveryTaskName)) {
+            $recoveryTaskName = "FunctionalPC-RemotePreview-Recovery-$env:GITHUB_RUN_ID"
+          }
+          if (-not [string]::IsNullOrWhiteSpace($recoveryTaskName)) {
+            Unregister-ScheduledTask -TaskName $recoveryTaskName -Confirm:$false -ErrorAction SilentlyContinue
+            Write-Host "[CLEANUP] Removed Windows startup recovery task '$recoveryTaskName'."
           }
           $recoveryScriptPath = Join-Path $env:RUNNER_TEMP 'windows-remote-recovery.ps1'
           $recoveryProcesses = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object {
