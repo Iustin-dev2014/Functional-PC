@@ -1,0 +1,207 @@
+name: Windows Latest - Remote Desktop Preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_minutes:
+        description: "How long to keep the temporary Windows desktop online"
+        required: true
+        type: choice
+        options:
+          - "10"
+          - "20"
+          - "30"
+          - "60"
+        default: "20"
+      vnc_password:
+        description: "Temporary VNC password (exactly 8 letters/numbers; enter it again in the browser)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-remote-preview
+  cancel-in-progress: true
+
+jobs:
+  remote-desktop:
+    name: Prepare Windows and publish temporary browser desktop
+    runs-on: windows-latest
+    timeout-minutes: 65
+
+    steps:
+      - name: Validate session settings
+        shell: pwsh
+        env:
+          SESSION_MINUTES: ${{ inputs.session_minutes }}
+          VNC_PASSWORD: ${{ inputs.vnc_password }}
+        run: |
+          if ($env:VNC_PASSWORD -notmatch '^[A-Za-z0-9]{8}$') {
+            throw "The VNC password must contain exactly 8 ASCII letters or digits."
+          }
+          if ($env:SESSION_MINUTES -notin @('10', '20', '30', '60')) {
+            throw "Unsupported session duration."
+          }
+          Write-Output "::add-mask::$($env:VNC_PASSWORD)"
+          "SESSION_MINUTES=$($env:SESSION_MINUTES)" >> $env:GITHUB_ENV
+          "VNC_PASSWORD=$($env:VNC_PASSWORD)" >> $env:GITHUB_ENV
+          Write-Host "Settings validated. Password is not printed."
+
+      - name: Install TightVNC Server
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = Join-Path $env:RUNNER_TEMP 'tightvnc-2.8.91-x64.msi'
+          $uri = 'https://www.tightvnc.com/download/2.8.91/tightvnc-2.8.91-gpl-setup-64bit.msi'
+          Invoke-WebRequest -Uri $uri -OutFile $msi
+
+          $arguments = @(
+            '/i', $msi, '/quiet', '/norestart',
+            'ADDLOCAL=Server',
+            'SERVER_REGISTER_AS_SERVICE=1',
+            'SERVER_ADD_FIREWALL_EXCEPTION=0',
+            'SET_ACCEPTRFBCONNECTIONS=1',
+            'VALUE_OF_ACCEPTRFBCONNECTIONS=1',
+            'SET_LOOPBACKONLY=1',
+            'VALUE_OF_LOOPBACKONLY=1',
+            'SET_USEVNCAUTHENTICATION=1',
+            'VALUE_OF_USEVNCAUTHENTICATION=1',
+            'SET_PASSWORD=1',
+            "VALUE_OF_PASSWORD=$env:VNC_PASSWORD",
+            'SET_USECONTROLAUTHENTICATION=1',
+            'VALUE_OF_USECONTROLAUTHENTICATION=1',
+            'SET_CONTROLPASSWORD=1',
+            "VALUE_OF_CONTROLPASSWORD=$env:VNC_PASSWORD"
+          )
+          $install = Start-Process -FilePath 'msiexec.exe' -ArgumentList $arguments -Wait -PassThru -NoNewWindow
+          if ($install.ExitCode -notin @(0, 3010)) {
+            throw "TightVNC installation failed with exit code $($install.ExitCode)."
+          }
+
+          $server = Join-Path $env:ProgramFiles 'TightVNC\tvnserver.exe'
+          if (-not (Test-Path $server)) {
+            throw "TightVNC server executable was not found after installation."
+          }
+          $service = Get-Service -Name 'tvnserver' -ErrorAction Stop
+          if ($service.Status -ne 'Running') {
+            Start-Service -Name 'tvnserver'
+          }
+          Start-Sleep -Seconds 3
+          if (-not (Test-NetConnection -ComputerName '127.0.0.1' -Port 5900 -InformationLevel Quiet)) {
+            throw "TightVNC is not accepting local connections on port 5900."
+          }
+          Write-Host "TightVNC is installed; VNC is restricted to loopback and password protected."
+
+      - name: Install noVNC and WebSocket bridge
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python --version
+          git --version
+          python -m pip install --disable-pip-version-check --upgrade websockify
+          $noVnc = Join-Path $env:RUNNER_TEMP 'noVNC'
+          git clone --depth 1 https://github.com/novnc/noVNC.git $noVnc
+          if (-not (Test-Path (Join-Path $noVnc 'vnc.html'))) {
+            throw "noVNC browser client was not downloaded correctly."
+          }
+
+          $bridge = Start-Process -FilePath 'python' -ArgumentList @(
+            '-m', 'websockify', '--web', $noVnc,
+            '127.0.0.1:6080', '127.0.0.1:5900'
+          ) -PassThru -WindowStyle Hidden
+          "WEBSOCKIFY_PID=$($bridge.Id)" >> $env:GITHUB_ENV
+          Start-Sleep -Seconds 3
+          if ($bridge.HasExited) {
+            throw "The noVNC/WebSocket bridge exited during startup."
+          }
+          if (-not (Test-NetConnection -ComputerName '127.0.0.1' -Port 6080 -InformationLevel Quiet)) {
+            throw "The noVNC web endpoint did not start on port 6080."
+          }
+          Write-Host "noVNC and WebSocket bridge are ready."
+
+      - name: Install and start Cloudflare Quick Tunnel
+        id: tunnel
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cloudflared = Join-Path $env:RUNNER_TEMP 'cloudflared.exe'
+          Invoke-WebRequest -Uri 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe' -OutFile $cloudflared
+
+          $log = Join-Path $env:RUNNER_TEMP 'cloudflared.log'
+          $tunnel = Start-Process -FilePath $cloudflared -ArgumentList @(
+            'tunnel', '--no-autoupdate', '--url', 'http://127.0.0.1:6080',
+            '--loglevel', 'info', '--logfile', $log
+          ) -PassThru -WindowStyle Hidden
+          "CLOUDFLARED_PID=$($tunnel.Id)" >> $env:GITHUB_ENV
+
+          $publicUrl = $null
+          for ($attempt = 0; $attempt -lt 60; $attempt++) {
+            Start-Sleep -Seconds 2
+            if ($tunnel.HasExited) {
+              $details = if (Test-Path $log) { Get-Content $log -Raw } else { 'No tunnel log was created.' }
+              throw "cloudflared exited before creating a tunnel. $details"
+            }
+            if (Test-Path $log) {
+              $match = [regex]::Match((Get-Content $log -Raw), 'https://[a-z0-9-]+\.trycloudflare\.com')
+              if ($match.Success) {
+                $publicUrl = $match.Value
+                break
+              }
+            }
+          }
+          if (-not $publicUrl) {
+            $details = if (Test-Path $log) { Get-Content $log -Raw } else { 'No tunnel log was created.' }
+            throw "Timed out waiting for the Cloudflare Quick Tunnel URL. $details"
+          }
+
+          $desktopUrl = "$publicUrl/vnc.html?autoconnect=true&resize=scale"
+          "DESKTOP_URL=$desktopUrl" >> $env:GITHUB_ENV
+          "desktop_url=$desktopUrl" >> $env:GITHUB_OUTPUT
+          @"
+          ## Windows Remote Desktop is ready
+
+          **Browser URL:** $desktopUrl
+
+          **VNC password:** the exact 8-character password entered when starting this workflow. It is not printed in the logs.
+
+          - Runner: `windows-latest`
+          - Desktop: Windows desktop through noVNC (touch and mouse input supported)
+          - Session duration: $env:SESSION_MINUTES minutes
+          - Tunnel: Cloudflare Quick Tunnel (`trycloudflare.com`)
+
+          Open the URL, press **Connect** if it does not connect automatically, and enter your VNC password. The URL stops working when this workflow ends.
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          Write-Host "Temporary desktop URL: $desktopUrl"
+
+      - name: Keep the Windows desktop online
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "Remote desktop is online for $env:SESSION_MINUTES minutes."
+          $deadline = (Get-Date).AddMinutes([int]$env:SESSION_MINUTES)
+          while ((Get-Date) -lt $deadline) {
+            $remaining = [math]::Max(0, [int]($deadline - (Get-Date)).TotalSeconds)
+            if ($remaining -le 0) { break }
+            Start-Sleep -Seconds ([math]::Min(30, $remaining))
+            if (-not (Test-NetConnection -ComputerName '127.0.0.1' -Port 6080 -InformationLevel Quiet)) {
+              throw "The noVNC endpoint stopped responding."
+            }
+          }
+          Write-Host "Requested desktop session duration has elapsed."
+
+      - name: Stop temporary remote access services
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          foreach ($name in @('CLOUDFLARED_PID', 'WEBSOCKIFY_PID')) {
+            $rawPid = [Environment]::GetEnvironmentVariable($name)
+            if ($rawPid -match '^\d+$') {
+              Stop-Process -Id ([int]$rawPid) -Force -ErrorAction SilentlyContinue
+            }
+          }
+          Stop-Service -Name 'tvnserver' -Force -ErrorAction SilentlyContinue
+          Write-Host "Temporary tunnel and desktop services have been stopped."
