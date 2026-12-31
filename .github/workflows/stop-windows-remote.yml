@@ -1,0 +1,71 @@
+name: Stop Windows Remote Desktop Session
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: windows-remote-preview-stop
+  cancel-in-progress: false
+
+jobs:
+  stop-session:
+    name: Cancel active Windows Remote Preview runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Cancel active and queued remote desktop runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          workflow_file=".github/workflows/windows-remote-preview.yml"
+          echo "::notice title=Remote desktop stop requested::Searching for active Windows Remote Preview runs."
+
+          mapfile -t run_ids < <(
+            gh api --paginate "repos/${GH_REPOSITORY}/actions/workflows/windows-remote-preview.yml/runs?per_page=100" \
+              --jq '.workflow_runs[]
+                | select(.status == "in_progress" or .status == "queued" or .status == "pending")
+                | .id'
+          )
+
+          if (( ${#run_ids[@]} == 0 )); then
+            echo "[STOP] No active or queued Windows Remote Preview runs were found."
+            exit 0
+          fi
+
+          printf '[STOP] Found %s run(s): %s\n' "${#run_ids[@]}" "${run_ids[*]}"
+
+          failures=0
+          for run_id in "${run_ids[@]}"; do
+            echo "[STOP REQUESTED] Cancelling run ${run_id}..."
+            if gh api --method POST "repos/${GH_REPOSITORY}/actions/runs/${run_id}/cancel" >/dev/null; then
+              echo "[CANCEL ACCEPTED] GitHub accepted cancellation for run ${run_id}."
+            else
+              echo "::warning title=Cancel request failed::GitHub rejected cancellation for run ${run_id}."
+              failures=$((failures + 1))
+            fi
+          done
+
+          deadline=$((SECONDS + 120))
+          while (( SECONDS < deadline )); do
+            remaining="$(gh api --paginate "repos/${GH_REPOSITORY}/actions/workflows/windows-remote-preview.yml/runs?per_page=100" \
+              --jq '[.workflow_runs[]
+                | select(.status == "in_progress" or .status == "queued" or .status == "pending")
+                | .id] | length')"
+            if [[ "${remaining}" == "0" ]]; then
+              echo "[STOP COMPLETE] All Windows Remote Preview runs are no longer active or queued."
+              exit 0
+            fi
+            echo "[STOP WAIT] ${remaining} run(s) are still transitioning to cancelled."
+            sleep 5
+          done
+
+          echo "::error title=Stop timeout::Some remote desktop runs did not reach a terminal state within 120 seconds."
+          exit 1
