@@ -613,6 +613,22 @@ jobs:
             $iteration++
             $remaining = [math]::Max(0, [int]($deadline - (Get-Date)).TotalSeconds)
 
+            $currentBootUtc = ([datetime](Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime).ToUniversalTime()
+            if ($currentBootUtc -gt $lastBootUtc.AddSeconds(5)) {
+              $lastBootUtc = $currentBootUtc
+              Write-Host "[RESTART DETECTED] Windows boot timestamp changed to $($currentBootUtc.ToString('o'))."
+              Write-Host "[RECOVERY START] Revalidating VNC, noVNC/websockify and Cloudflare after Windows restart."
+            }
+            if (Test-Path -LiteralPath $env:BOOT_RECOVERY_LOG) {
+              $recoveryLines = @(Get-Content -LiteralPath $env:BOOT_RECOVERY_LOG -ErrorAction SilentlyContinue)
+              if ($recoveryLines.Count -gt $recoveryLogCursor) {
+                for ($lineIndex = $recoveryLogCursor; $lineIndex -lt $recoveryLines.Count; $lineIndex++) {
+                  Write-Host "[BOOT RECOVERY LOG] $($recoveryLines[$lineIndex])"
+                }
+                $recoveryLogCursor = $recoveryLines.Count
+              }
+            }
+
             if (-not (Test-VncHealth)) {
               Write-Warning "[WATCHDOG] TightVNC port 5900 is unavailable; attempting service recovery."
               if (-not (Ensure-VncServer)) {
