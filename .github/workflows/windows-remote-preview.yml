@@ -23,7 +23,7 @@ permissions:
 
 concurrency:
   group: windows-remote-preview
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   remote-desktop:
